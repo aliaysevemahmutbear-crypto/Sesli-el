@@ -1,0 +1,12 @@
+[build]
+  publish = "."
+[functions]
+  directory = "netlify/functions"
+[[redirects]]
+  from = "/api/isaret"
+  to = "/.netlify/functions/isaret"
+  status = 200
+[[redirects]]
+  from = "/api/cumle"
+  to = "/.netlify/functions/cumle"
+  status = 200

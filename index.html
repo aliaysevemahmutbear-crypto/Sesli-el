@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Engelsiz Konuşma</title>
+<meta name="claude:search" content="Türk işaret dilini kameradan okuyup Türkçe sesli söyleyen prototip. Kullanıcı işaretleri kendisi öğretir, tanınan kelimeler cümle olur. Hazır cümle butonları da vardır. Sakin, okunaklı, erişilebilir bir arayüz.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap">
+<style>
+:root{--bg:#F1F5F3;--ink:#12302E;--mute:#52706D;--card:#FFFFFF;--line:#CFDCD8;--acc:#1F6F78;--rec:#D6452B}
+@media(prefers-color-scheme:dark){:root{--bg:#0F1D1C;--ink:#E6F0EE;--mute:#8FB0AC;--card:#162826;--line:#2A4542;--acc:#5CC2CC;--rec:#FF7A5C}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.5 "Atkinson Hyperlegible",system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:20px 16px 48px;display:grid;gap:16px}
+h1{font-size:1.7rem;margin:0}
+h2{font-size:1.1rem;margin:0 0 8px}
+p{margin:0;color:var(--mute)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.grid{display:grid;gap:16px;grid-template-columns:1fr}
+@media(min-width:800px){.grid{grid-template-columns:1.2fr 1fr}}
+.stage{position:relative;aspect-ratio:4/3;background:#000;border-radius:10px;overflow:hidden}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+#now{position:absolute;left:10px;bottom:10px;background:rgba(0,0,0,.65);color:#fff;padding:4px 12px;border-radius:20px;font-weight:700;transform:none}
+button,input{font:inherit}
+button{min-height:48px;padding:0 18px;border-radius:10px;border:2px solid var(--acc);background:var(--acc);color:#fff;font-weight:700;cursor:pointer}
+button.alt{background:transparent;color:var(--acc)}
+button.rec{background:var(--rec);border-color:var(--rec)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+input{min-height:48px;padding:0 12px;border-radius:10px;border:2px solid var(--line);background:var(--bg);color:var(--ink);width:100%}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row input{flex:1;min-width:140px}
+#sentence{min-height:84px;font-size:1.8rem;font-weight:700;line-height:1.3}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:20px;padding:2px 4px 2px 12px;margin:0 6px 6px 0}
+.chip button{min-height:32px;padding:0 10px;border-radius:16px;font-size:.9rem}
+.phr button{margin:0 8px 8px 0}
+#status{font-size:.95rem}
+</style>
+</head>
+<body>
+<main>
+  <div>
+    <h1>Engelsiz Konuşma</h1>
+    <p>İşaret dilini kameradan okur, Türkçe sesli söyler. Prototip: önce işaretleri sen öğretirsin.</p>
+  </div>
+
+  <div class="grid">
+    <section class="card" aria-label="Kamera">
+      <div class="stage">
+        <video id="cam" playsinline muted></video>
+        <canvas id="ov"></canvas>
+        <div id="now"></div>
+      </div>
+      <p id="status" role="status" style="margin-top:10px">Kamerayı başlat.</p>
+      <div class="row" style="margin-top:10px">
+        <button id="start">Kamerayı başlat</button>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Cümle">
+      <h2>Cümle</h2>
+      <div id="sentence" aria-live="polite"></div>
+      <div class="row" style="margin-top:10px">
+        <button id="speak">Sesli söyle</button>
+        <button id="undo" class="alt">Son kelimeyi sil</button>
+        <button id="clear" class="alt">Temizle</button>
+      </div>
+      <h2 style="margin-top:18px">Hazır cümleler</h2>
+      <div class="phr" id="phr"></div>
+    </section>
+  </div>
+
+  <section class="card" aria-label="İşaret öğret">
+    <h2>İşaret öğret</h2>
+    <p style="margin-bottom:10px">Kelimeyi yaz, elini kameraya göster, "Kaydet"e bas ve işareti 2 saniye tut. Aynı kelime için farklı açılardan 2–3 kez kaydet.</p>
+    <div class="row">
+      <input id="label" placeholder="Kelime (örn. merhaba)" aria-label="Kelime">
+      <button id="rec">Kaydet</button>
+    </div>
+    <div id="signs" style="margin-top:12px"></div>
+  </section>
+</main>
+
+<script type="module">
+import {HandLandmarker, FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm";
+
+const $ = id => document.getElementById(id);
+const cam = $("cam"), ov = $("ov"), ctx = ov.getContext("2d");
+const status = t => $("status").textContent = t;
+
+// ---- Kayıtlı işaretler (tarayıcıda saklanır) ----
+let samples = [];
+try { samples = JSON.parse(localStorage.getItem("tid-samples") || "[]"); } catch {}
+const save = () => { try { localStorage.setItem("tid-samples", JSON.stringify(samples)); } catch {} };
+
+// ---- Cümle ve ses ----
+let words = [];
+const renderSentence = () => $("sentence").textContent = words.join(" ");
+function speak(text){
+  if(!text) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "tr-TR";
+  const v = speechSynthesis.getVoices().find(v => v.lang.startsWith("tr"));
+  if(v) u.voice = v;
+  speechSynthesis.speak(u);
+}
+$("speak").onclick = () => speak(words.join(" "));
+$("undo").onclick = () => { words.pop(); renderSentence(); };
+$("clear").onclick = () => { words = []; renderSentence(); };
+["Merhaba","Teşekkür ederim","Yardıma ihtiyacım var","Lütfen","Evet","Hayır","Su istiyorum","Tuvalet nerede?"].forEach(t => {
+  const b = document.createElement("button");
+  b.className = "alt"; b.textContent = t; b.onclick = () => speak(t);
+  $("phr").appendChild(b);
+});
+
+// ---- İşaret listesi ----
+function renderSigns(){
+  const counts = {};
+  samples.forEach(s => counts[s.l] = (counts[s.l] || 0) + 1);
+  const box = $("signs"); box.innerHTML = "";
+  const names = Object.keys(counts);
+  if(!names.length){ box.textContent = "Henüz işaret yok. İlk işaretini öğret."; return; }
+  names.forEach(n => {
+    const c = document.createElement("span"); c.className = "chip";
+    c.append(`${n} (${counts[n]})`);
+    const d = document.createElement("button"); d.className = "alt"; d.textContent = "Sil";
+    d.setAttribute("aria-label", n + " işaretini sil");
+    d.onclick = () => { samples = samples.filter(s => s.l !== n); save(); renderSigns(); };
+    c.appendChild(d); box.appendChild(c);
+  });
+}
+renderSigns();
+
+// ---- Özellik çıkarma: bilek merkezli, ölçekten bağımsız ----
+function hand(lm){
+  const w = lm[0]; let m = 1e-6;
+  const out = lm.map(p => { const d = [p.x-w.x, p.y-w.y, p.z-w.z]; m = Math.max(m, Math.hypot(...d)); return d; });
+  return out.flat().map(x => x/m);
+}
+function features(res){
+  const L = new Array(63).fill(0), R = new Array(63).fill(0);
+  res.landmarks.forEach((lm, i) => {
+    const side = res.handedness[i][0].categoryName;
+    (side === "Left" ? L : R).splice(0, 63, ...hand(lm));
+  });
+  return [...L, ...R];
+}
+const dist = (a, b) => { let s = 0; for(let i=0;i<a.length;i++){ const d=a[i]-b[i]; s+=d*d; } return Math.sqrt(s); };
+function classify(v){
+  if(!samples.length) return null;
+  const k = samples.map(s => ({l:s.l, d:dist(v, s.v)})).sort((a,b) => a.d-b.d).slice(0,5);
+  const votes = {}; k.forEach(x => votes[x.l] = (votes[x.l]||0)+1);
+  const best = Object.entries(votes).sort((a,b) => b[1]-a[1])[0][0];
+  const dd = k.filter(x => x.l === best).reduce((s,x) => s+x.d, 0) / votes[best];
+  return dd < 2.2 ? best : null;
+}
+
+// ---- Kayıt ----
+let recording = 0, recLabel = "";
+$("rec").onclick = () => {
+  const l = $("label").value.trim();
+  if(!l){ status("Önce kelimeyi yaz."); return; }
+  if(!landmarker){ status("Önce kamerayı başlat."); return; }
+  recLabel = l; recording = 40;
+  $("rec").classList.add("rec"); status("Kaydediliyor… işareti tut.");
+};
+
+// ---- Kamera + el takibi ----
+let landmarker = null, last = -1, stable = "", count = 0, committed = "";
+$("start").onclick = async () => {
+  try{
+    status("Model yükleniyor…");
+    const fs = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    landmarker = await HandLandmarker.createFromOptions(fs, {
+      baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"},
+      runningMode:"VIDEO", numHands:2
+    });
+    cam.srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:640,height:480}});
+    await cam.play();
+    ov.width = cam.videoWidth; ov.height = cam.videoHeight;
+    $("start").hidden = true; status("Hazır. Bir işaret göster.");
+    requestAnimationFrame(loop);
+  }catch(e){ status("Kamera veya model açılamadı: " + e.message + " (https veya localhost gerekir)"); }
+};
+
+function loop(){
+  if(cam.currentTime !== last){
+    last = cam.currentTime;
+    const res = landmarker.detectForVideo(cam, performance.now());
+    ctx.clearRect(0,0,ov.width,ov.height);
+    ctx.fillStyle = "#5CC2CC";
+    res.landmarks.forEach(lm => lm.forEach(p => { ctx.beginPath(); ctx.arc(p.x*ov.width, p.y*ov.height, 4, 0, 7); ctx.fill(); }));
+    let name = "";
+    if(res.landmarks.length){
+      const v = features(res);
+      if(recording > 0){
+        samples.push({l:recLabel, v:v.map(x => +x.toFixed(3))});
+        if(--recording === 0){ save(); renderSigns(); $("rec").classList.remove("rec"); status(`"${recLabel}" kaydedildi.`); }
+      } else name = classify(v) || "";
+    } else committed = "";
+    $("now").textContent = name; $("now").hidden = !name;
+    if(name && name === stable) count++; else { stable = name; count = 0; }
+    if(name && count === 12 && name !== committed){
+      committed = name; words.push(name); renderSentence(); speak(name);
+    }
+  }
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
